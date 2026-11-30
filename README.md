@@ -24,7 +24,8 @@ Keep both files in the same folder.
 
 ## Use
 
-1. Start the app (run it **as administrator** for protected/elevated targets).
+1. Start the app (run it **as administrator** for elevated targets, services and processes owned by
+   other users; protected/PPL processes refuse injection either way).
 2. Click the process in the list — type in **Filter** to search by name, PID or path.
 3. Right-click the process (or **File > Inject DLL...**, `Ctrl+I`, or double-click) and pick the DLL.
 4. The result appears in the status bar. Failures also open a message box with the loader's status.

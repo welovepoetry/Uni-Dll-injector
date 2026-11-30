@@ -67,19 +67,8 @@ namespace UniInjector
                 result = CrossArch.Run(pid, dllPath);
             }
 
-            if (!string.IsNullOrEmpty(outFile))
-            {
-                // The GUI reads the raw message from the helper's result file.
-                try
-                {
-                    File.WriteAllText(outFile, result.Message, Encoding.UTF8);
-                }
-                catch (Exception)
-                {
-                }
-            }
-
-            Emit((result.Ok ? "OK: " : "ERROR: ") + result.Message, null);
+            // --out carries this message back to a parent injector that started us as a helper.
+            Emit((result.Ok ? "OK: " : "ERROR: ") + result.Message, outFile);
             return result.Ok ? 0 : 1;
         }
 

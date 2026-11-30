@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Threading.Tasks;
 
 namespace UniInjector
 {
@@ -126,17 +127,24 @@ namespace UniInjector
 
         public static InjectResult Run(int pid, string dllPath)
         {
+            // SeDebugPrivilege is needed to read the architecture of processes owned by other users,
+            // so enable it before deciding which build has to do the injection.
+            Injector.EnableDebugPrivilege();
+
             TargetArch target = Injector.GetArch(pid);
             TargetArch self = Injector.CurrentArch;
 
             if (target == TargetArch.Unknown || target == self)
             {
+                // Injector.Inject re-checks the architecture once it holds a process handle, so a
+                // stub of the wrong bitness is never started in the target.
                 return Injector.Inject(pid, dllPath);
             }
 
-            if (target == TargetArch.Arm64)
+            if (target != TargetArch.X86 && target != TargetArch.X64)
             {
-                return InjectResult.Failure("PID " + pid + " is an ARM64 process. This injector only handles x86 and x64 targets.");
+                return InjectResult.Failure("PID " + pid + " is " + Injector.ArchText(target)
+                                            + ". This injector only handles x86 and x64 targets.");
             }
 
             string helper = FindHelper(target);
@@ -179,12 +187,23 @@ namespace UniInjector
                         return InjectResult.Failure("Could not start the " + Injector.ArchText(target) + " helper.");
                     }
 
-                    string stdout = process.StandardOutput.ReadToEnd();
+                    // Drain stdout while the helper runs: reading it inline could block past the
+                    // deadline and hang the caller if the helper wedges.
+                    Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
                     if (!process.WaitForExit(HelperTimeoutMs))
                     {
                         try { process.Kill(); } catch (Exception) { }
                         return InjectResult.Failure("The " + Injector.ArchText(target) + " helper did not finish within "
                                                     + (HelperTimeoutMs / 1000) + " seconds.");
+                    }
+
+                    string stdout = string.Empty;
+                    try
+                    {
+                        if (stdoutTask.Wait(2000)) stdout = stdoutTask.Result;
+                    }
+                    catch (Exception)
+                    {
                     }
 
                     string message = string.Empty;
@@ -196,10 +215,13 @@ namespace UniInjector
                     {
                     }
                     if (message.Length == 0) message = (stdout ?? string.Empty).Trim();
-                    if (message.StartsWith("OK: ", StringComparison.OrdinalIgnoreCase) ||
-                        message.StartsWith("ERROR: ", StringComparison.OrdinalIgnoreCase))
+                    if (message.StartsWith("OK: ", StringComparison.OrdinalIgnoreCase))
                     {
-                        message = message.Substring(5).Trim();
+                        message = message.Substring(4).Trim();
+                    }
+                    else if (message.StartsWith("ERROR: ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        message = message.Substring(7).Trim();
                     }
                     if (message.Length == 0)
                     {
@@ -234,17 +256,24 @@ namespace UniInjector
 
         private static string FindHelper(TargetArch target)
         {
-            string directory = AppDomain.CurrentDomain.BaseDirectory;
-            string preferred = Path.Combine(directory, HelperName(target));
-            if (File.Exists(preferred)) return preferred;
+            string preferred = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, HelperName(target));
 
-            string alternate = Path.Combine(directory, target == TargetArch.X86 ? "UniInjector.exe" : "UniInjector.x86.exe");
-            if (File.Exists(alternate) && !string.Equals(Path.GetFullPath(alternate), Path.GetFullPath(Helpers.CurrentExe), StringComparison.OrdinalIgnoreCase))
-            {
-                return alternate;
-            }
-
+            // Never return this executable: starting it again would recurse instead of delegating.
+            if (File.Exists(preferred) && !IsCurrentExe(preferred)) return preferred;
             return null;
+        }
+
+        private static bool IsCurrentExe(string path)
+        {
+            try
+            {
+                return string.Equals(Path.GetFullPath(path), Path.GetFullPath(Helpers.CurrentExe),
+                                     StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
     }
 

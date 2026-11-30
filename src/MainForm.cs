@@ -307,6 +307,7 @@ namespace UniInjector
         private void OnFormLoad(object sender, EventArgs e)
         {
             Native.SendMessage(_filterBox.Handle, EM_SETCUEBANNER, (IntPtr)1, "Search name, PID or path");
+            Injector.EnableDebugPrivilege();
             LoadProcesses(false);
         }
 

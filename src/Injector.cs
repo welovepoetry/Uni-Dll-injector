@@ -13,7 +13,8 @@ namespace UniInjector
         Unknown = 0,
         X86,
         X64,
-        Arm64
+        Arm64,
+        Arm32
     }
 
     internal sealed class InjectResult
@@ -79,12 +80,40 @@ namespace UniInjector
         private const int SearchPathSlotOffset = 0x840;
         private const int CodeOffset = 0x900;
 
+        /// <summary>
+        /// Architecture of this process. Queried rather than guessed from the OS, so an x64 build
+        /// running under emulation on ARM64 still reports x64 instead of ARM64.
+        /// </summary>
         public static TargetArch CurrentArch
         {
             get
             {
-                string processor = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") ?? string.Empty;
-                if (string.Equals(processor, "ARM64", StringComparison.OrdinalIgnoreCase)) return TargetArch.Arm64;
+                try
+                {
+                    ushort processMachine;
+                    ushort nativeMachine;
+                    if (Native.IsWow64Process2(Native.GetCurrentProcess(), out processMachine, out nativeMachine))
+                    {
+                        if (processMachine == 0x014C) return TargetArch.X86;
+                        if (processMachine == 0x8664) return TargetArch.X64;
+                        if (processMachine == 0xAA64) return TargetArch.Arm64;
+                        if (processMachine == 0x01C4) return TargetArch.Arm32;
+                        if (processMachine == 0)
+                        {
+                            // Native process: it runs at the OS architecture.
+                            if (nativeMachine == 0xAA64) return TargetArch.Arm64;
+                            if (nativeMachine == 0x014C) return TargetArch.X86;
+                            return TargetArch.X64;
+                        }
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                }
+                catch (DllNotFoundException)
+                {
+                }
+
                 return Environment.Is64BitProcess ? TargetArch.X64 : TargetArch.X86;
             }
         }
@@ -96,6 +125,7 @@ namespace UniInjector
                 case TargetArch.X86: return "x86";
                 case TargetArch.X64: return "x64";
                 case TargetArch.Arm64: return "ARM64";
+                case TargetArch.Arm32: return "ARM32";
                 default: return "?";
             }
         }
@@ -133,43 +163,52 @@ namespace UniInjector
 
             try
             {
-                ushort processMachine;
-                ushort nativeMachine;
-                try
-                {
-                    if (Native.IsWow64Process2(process, out processMachine, out nativeMachine))
-                    {
-                        if (processMachine == 0x014C) return TargetArch.X86;
-                        if (processMachine == 0x8664) return TargetArch.X64;
-                        if (processMachine == 0xAA64) return TargetArch.Arm64;
-                        if (processMachine == 0)
-                        {
-                            // Native process: it runs at the OS architecture.
-                            return nativeMachine == 0xAA64 ? TargetArch.Arm64 : TargetArch.X64;
-                        }
-                    }
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    // Older Windows: fall back to IsWow64Process below.
-                }
-                catch (DllNotFoundException)
-                {
-                }
-
-                bool wow64;
-                if (Native.IsWow64Process(process, out wow64))
-                {
-                    if (wow64) return TargetArch.X86;
-                    return Environment.Is64BitOperatingSystem ? TargetArch.X64 : TargetArch.X86;
-                }
-
-                return TargetArch.Unknown;
+                return GetArchFromHandle(process);
             }
             finally
             {
                 Native.CloseHandle(process);
             }
+        }
+
+        /// <summary>Architecture of the process behind an already open handle.</summary>
+        private static TargetArch GetArchFromHandle(IntPtr process)
+        {
+            ushort processMachine;
+            ushort nativeMachine;
+            try
+            {
+                if (Native.IsWow64Process2(process, out processMachine, out nativeMachine))
+                {
+                    if (processMachine == 0x014C) return TargetArch.X86;
+                    if (processMachine == 0x8664) return TargetArch.X64;
+                    if (processMachine == 0xAA64) return TargetArch.Arm64;
+                    if (processMachine == 0x01C4) return TargetArch.Arm32;
+                    if (processMachine == 0)
+                    {
+                        // Native process: it runs at the OS architecture.
+                        if (nativeMachine == 0xAA64) return TargetArch.Arm64;
+                        if (nativeMachine == 0x014C) return TargetArch.X86;
+                        return TargetArch.X64;
+                    }
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Older Windows: fall back to IsWow64Process below.
+            }
+            catch (DllNotFoundException)
+            {
+            }
+
+            bool wow64;
+            if (Native.IsWow64Process(process, out wow64))
+            {
+                if (wow64) return TargetArch.X86;
+                return Environment.Is64BitOperatingSystem ? TargetArch.X64 : TargetArch.X86;
+            }
+
+            return TargetArch.Unknown;
         }
 
         /// <summary>Grants SeDebugPrivilege when the process token allows it.</summary>
@@ -200,7 +239,7 @@ namespace UniInjector
                 }
 
                 // ERROR_NOT_ALL_ASSIGNED (1300) means the privilege was not granted.
-                return Marshal.GetLastWin32Error() == 0;
+                return Marshal.GetLastWin32Error() != 1300;
             }
             catch (Exception)
             {
@@ -237,6 +276,12 @@ namespace UniInjector
 
             TargetArch target = GetArch(pid);
             TargetArch self = CurrentArch;
+            if (self != TargetArch.X64 && self != TargetArch.X86)
+            {
+                // The stubs exist only for these two instruction sets, so never fall back to one of
+                // them for any other build.
+                return InjectResult.Failure("This " + ArchText(self) + " build cannot inject; use an x86 or x64 build.");
+            }
             if (target != TargetArch.Unknown && target != self)
             {
                 return InjectResult.Failure("Architecture mismatch: the target is " + ArchText(target)
@@ -287,6 +332,18 @@ namespace UniInjector
             IntPtr remote = IntPtr.Zero;
             try
             {
+                // The architecture may have been unreadable before the process was opened. Ask again
+                // through this handle so a stub of the wrong bitness is never started in the target.
+                if (target == TargetArch.Unknown)
+                {
+                    target = GetArchFromHandle(process);
+                    if (target != TargetArch.Unknown && target != self)
+                    {
+                        return InjectResult.Failure("Architecture mismatch: the target is " + ArchText(target)
+                                                    + " and this injector build is " + ArchText(self) + ".");
+                    }
+                }
+
                 remote = Native.VirtualAllocEx(process, IntPtr.Zero, (UIntPtr)PageSize,
                                                Native.MEM_COMMIT | Native.MEM_RESERVE, Native.PAGE_EXECUTE_READWRITE);
                 if (remote == IntPtr.Zero)
@@ -627,6 +684,7 @@ namespace UniInjector
                         case 0x014C: image.Arch = TargetArch.X86; break;
                         case 0x8664: image.Arch = TargetArch.X64; break;
                         case 0xAA64: image.Arch = TargetArch.Arm64; break;
+                        case 0x01C4: image.Arch = TargetArch.Arm32; break;
                     }
 
                     // IMAGE_FILE_HEADER.Characteristics sits 18 bytes into the COFF header.
