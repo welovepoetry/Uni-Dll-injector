@@ -1,0 +1,18 @@
+# Build output
+bin/
+obj/
+dist/
+
+# Local verification screenshots and scratch files
+shots/
+
+# Tool / editor state
+.freebuff/
+.cloud-attachments/
+.vs/
+*.user
+*.suo
+
+# OS noise
+Thumbs.db
+Desktop.ini
