@@ -6,6 +6,7 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sourceFiles = @(
+    (Join-Path $root "src\AssemblyInfo.cs"),
     (Join-Path $root "src\Native.cs"),
     (Join-Path $root "src\Injector.cs"),
     (Join-Path $root "src\PeImports.cs"),

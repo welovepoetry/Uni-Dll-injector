@@ -25,6 +25,11 @@ namespace UniInjector
     {
         public static List<ProcessEntry> Get()
         {
+            // Reading the architecture and path of processes owned by other users needs
+            // SeDebugPrivilege, so enable it before the list is built (the UI and --list
+            // both come through here).
+            Injector.EnableDebugPrivilege();
+
             var entries = new List<ProcessEntry>();
 
             Process[] processes;
